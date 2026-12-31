@@ -1,0 +1,7 @@
+{
+  "model": "whisper-1",
+  "primary": {
+    "url": "https://asr.example.org/v1/audio/transcriptions",
+    "apiKeyFile": "api.key"
+  }
+}

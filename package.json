@@ -1,0 +1,66 @@
+{
+  "name": "dsh-go-voice-input",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Windows dictation for the DSH Go composer using your own OpenAI-compatible speech service.",
+  "author": "lscatfish",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lscatfish/dsh-go-voice-input.git"
+  },
+  "homepage": "https://github.com/lscatfish/dsh-go-voice-input#readme",
+  "bugs": {
+    "url": "https://github.com/lscatfish/dsh-go-voice-input/issues"
+  },
+  "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src/*.js",
+    "bin/dsh-go-recorder.exe",
+    "cordis.patch.yml",
+    "config.example.json",
+    "README.zh-CN.md"
+  ],
+  "engines": {
+    "node": ">=22.19.0",
+    "dsh": "0.4.0-rc.2 || 0.4.1-alpha.1"
+  },
+  "scripts": {
+    "build": "node scripts/build.js",
+    "test": "node --test \"test/*.test.js\"",
+    "prepack": "node scripts/verify-binary.js",
+    "bundle": "npm pack --pack-destination dist"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dshGo": {
+    "v": 1,
+    "title": {
+      "zh": "语音输入",
+      "en": "Dictation"
+    },
+    "icon": "mic",
+    "contributes": {
+      "composer.actions": [
+        {
+          "id": "dictate",
+          "backends": ["*"],
+          "label": {
+            "zh": "语音输入",
+            "en": "Dictate"
+          },
+          "icon": "mic"
+        }
+      ]
+    }
+  }
+}
