@@ -2,7 +2,7 @@ import { createRequire } from 'node:module'
 import { AsrError } from './error.js'
 
 const require = createRequire(import.meta.url)
-const maxBytes = 44 + 40 * 32000
+const maxBytes = 44 + 64 * 1024 * 1024
 
 export function validateRecording(data) {
   if (!Buffer.isBuffer(data) || data.length < 46 || data.length > maxBytes || data.length % 2 !== 0
@@ -16,65 +16,56 @@ export function validateRecording(data) {
   return data
 }
 
-// Loading the JS bundle never opens the device. Only the native arm / F8
-// handshake can enter capture. No child process or audio file is involved.
-export function openRecorder() {
+// Loading the module never opens an input device.
+export function recorderModule() {
   if (process.platform !== 'win32' || process.arch !== 'x64') {
     throw new AsrError('platform', 'Requires a Windows x64 Host.')
   }
-  let device
-  try { device = require('../bin/recorder.node') }
+  try { return require('../bin/recorder.node') }
   catch { throw new AsrError('recorder', 'Reinstall the Windows x64 release.') }
-  device.arm()
+}
+
+export function openRecorder() {
+  const device = recorderModule()
+  device.start()
   return device
 }
 
-// WinMM buffers on the device. Poll on Node's own loop and update the dock
-// separately at its slower refresh rate. Abort always closes the mic first.
-export function readClip(open, run, signal, onFrame) {
+// Recording spans two distinct taps. No bridge invocation or timer counts down
+// while the microphone is open. The interval only drains native WinMM buffers.
+export function capture(open, signal, onFrame, onError) {
   signal.throwIfAborted()
   const device = open()
-  return new Promise((resolve, reject) => {
-    let timer
-    let closed = false
-    function release() {
-      if (closed) return
-      closed = true
-      clearInterval(timer)
-      signal.removeEventListener('abort', abort)
-      process.off('exit', release)
-      run.finish = undefined
-      try { device.cancel() }
-      catch { reject(new AsrError('recorder', 'Could not reset the device.')) }
-    }
-    function fail(error) {
-      if (closed) return
+  let timer
+  let closed = false
+  function release() {
+    if (closed) return
+    closed = true
+    clearInterval(timer)
+    signal.removeEventListener('abort', release)
+    process.off('exit', release)
+    try { device.cancel() } catch { /* native cancellation is idempotent */ }
+  }
+  function finish() {
+    if (closed) throw new AsrError('recorder', 'Recorder is closed.')
+    try { return validateRecording(device.finish()) }
+    finally { release() }
+  }
+  function tick() {
+    if (closed) return
+    try { onFrame(device.poll()) }
+    catch (error) {
       release()
-      reject(error)
+      onError(error)
     }
-    function abort() { fail(signal.reason) }
-    run.finish = () => {
-      if (closed) return
-      try {
-        const audio = validateRecording(device.finish())
-        release()
-        resolve(audio)
-      } catch (error) { fail(error) }
-    }
-    function tick() {
-      if (closed) return
-      try {
-        const frame = device.poll()
-        if (frame.phase === 'finish') run.finish()
-        else onFrame(frame)
-      } catch (error) { fail(error) }
-    }
-    // Explicit process.exit() can skip Node-API environment cleanup.
-    // Close synchronously while the addon is still loaded.
-    process.once('exit', release)
-    signal.addEventListener('abort', abort, { once: true })
-    if (signal.aborted) return abort()
-    timer = setInterval(tick, 20)
-    tick()
-  })
+  }
+  // Explicit process.exit() can skip Node-API environment cleanup.
+  process.once('exit', release)
+  signal.addEventListener('abort', release, { once: true })
+  if (signal.aborted) {
+    release()
+    signal.throwIfAborted()
+  }
+  timer = setInterval(tick, 20)
+  return finish
 }

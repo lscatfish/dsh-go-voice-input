@@ -9,8 +9,8 @@
 
 namespace voice {
 constexpr DWORD rate = 16000;
-constexpr DWORD maxSeconds = 40;
-constexpr size_t maxSamples = rate * maxSeconds;
+// No recording deadline. Limit retained PCM to 64 MiB per take, growing on demand.
+constexpr size_t maxSamples = 64u * 1024u * 1024u / sizeof(int16_t);
 using Samples = std::vector<int16_t>;
 
 // One format for the Windows device, wire WAV and the transcription endpoint.
@@ -70,7 +70,7 @@ public:
     ~Microphone() { close(); }
 
     bool start() {
-        samples.reserve(maxSamples);
+        samples.reserve(rate * 4);
         auto fmt = format();
         if (waveInOpen(&device_, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR)
             return false;

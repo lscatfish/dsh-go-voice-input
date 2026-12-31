@@ -15,7 +15,7 @@ const build = spawnSync('cl.exe', [
   '/DNAPI_VERSION=8', '/DUNICODE', '/D_UNICODE', '/LD', '/I' + include,
   '/Fo:build/recorder.obj', 'native/recorder.cpp',
   '/link', '/OUT:bin/recorder.node', '/IMPLIB:build/recorder.lib', '/MACHINE:X64',
-  '/INCREMENTAL:NO', '/MANIFEST:EMBED', '/Brepro', lib, 'user32.lib', 'winmm.lib',
+  '/INCREMENTAL:NO', '/MANIFEST:EMBED', '/Brepro', lib, 'user32.lib', 'winmm.lib', 'iphlpapi.lib', 'ws2_32.lib',
 ], { stdio: 'inherit', windowsHide: true })
 if (build.error) throw new Error('Use an x64 Developer Command Prompt with MSVC and the Windows SDK.')
 if (build.status !== 0) process.exit(build.status ?? 1)

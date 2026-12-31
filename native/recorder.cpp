@@ -1,5 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include <winsock2.h>
+#include <iphlpapi.h>
 #include <node_api.h>
 #include "audio.h"
 #include <cwchar>
@@ -7,11 +9,7 @@
 #include <new>
 
 namespace {
-constexpr ULONGLONG confirmMs = 10000;
-constexpr ULONGLONG budgetMs = 45000;
-
-// The bridge can be reached from another device. Its invocation can only arm
-// a request. A fresh F8 press in the same foreground Windows client starts it.
+// A remote bridge must never be able to open the Windows microphone.
 HWND clientWindow() {
     const HWND h = GetForegroundWindow();
     if (!h || !IsWindowVisible(h) || IsIconic(h)) return nullptr;
@@ -30,28 +28,66 @@ HWND clientWindow() {
     return slash && _wcsicmp(slash + 1, L"dsh_go.exe") == 0 ? h : nullptr;
 }
 
-struct Edge {
-    bool down = false;
-    bool pressed(bool current) {
-        const bool start = current && !down;
-        down = current;
-        return start;
-    }
-};
+// The local Flutter client uses two loopback connections to the same Host:
+// one for the tap, one for the native dock stream. Check both against the
+// foreground process. No network details or input events leave this function.
+bool ownsClick(DWORD host, DWORD tap, DWORD stream) {
+    if (!host || !tap || !stream || host > 65535 || tap > 65535 || stream > 65535 || tap == stream)
+        return false;
+    const HWND window = clientWindow();
+    if (!window) return false;
+    LASTINPUTINFO input{sizeof(LASTINPUTINFO), 0};
+    if (!GetLastInputInfo(&input) || GetTickCount() - input.dwTime > 3000) return false;
+    DWORD pid{};
+    if (!GetWindowThreadProcessId(window, &pid) || !pid) return false;
 
-// No keyboard hooks or background listener. Only F8 is sampled, only for an
-// active request with the same foreground window. Never use the low bit.
-bool f8Down() { return (GetAsyncKeyState(VK_F8) & 0x8000) != 0; }
+    ULONG bytes = 0;
+    if (GetTcpTable2(nullptr, &bytes, FALSE) != ERROR_INSUFFICIENT_BUFFER) return false;
+    std::vector<BYTE> storage;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        storage.resize(bytes);
+        const auto table = reinterpret_cast<PMIB_TCPTABLE2>(storage.data());
+        const auto rc = GetTcpTable2(table, &bytes, FALSE);
+        if (rc == ERROR_INSUFFICIENT_BUFFER) continue;
+        if (rc != NO_ERROR) return false;
+        bool hasTap = false, hasStream = false;
+        for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+            const auto& row = table->table[i];
+            if (row.dwOwningPid != pid || row.dwState != MIB_TCP_STATE_ESTAB ||
+                row.dwLocalAddr != htonl(INADDR_LOOPBACK) || row.dwRemoteAddr != htonl(INADDR_LOOPBACK) ||
+                ntohs(static_cast<u_short>(row.dwRemotePort)) != host) continue;
+            const auto client = ntohs(static_cast<u_short>(row.dwLocalPort));
+            if (client == tap) hasTap = true;
+            if (client == stream) hasStream = true;
+        }
+        return hasTap && hasStream && GetForegroundWindow() == window;
+    }
+    return false;
+}
+
+napi_value error(napi_env env, const char* code);
+
+napi_value localClick(napi_env env, napi_callback_info info) {
+    napi_value args[3]{}, result{};
+    size_t count = 3;
+    uint32_t ports[3]{};
+    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 3)
+        return error(env, "local");
+    for (size_t i = 0; i < count; ++i)
+        if (napi_get_value_uint32(env, args[i], &ports[i]) != napi_ok) return error(env, "local");
+    try {
+        if (napi_get_boolean(env, ownsClick(ports[0], ports[1], ports[2]), &result) == napi_ok)
+            return result;
+    } catch (...) {}
+    return error(env, "local");
+}
 
 struct Recorder {
     HWND window{};
-    ULONGLONG opened{}, started{};
-    Edge key;
     std::unique_ptr<voice::Microphone> mic;
     void clear() {
         mic.reset();
         window = nullptr;
-        opened = started = 0;
     }
     bool foreground() const {
         return window && GetForegroundWindow() == window && IsWindowVisible(window) && !IsIconic(window);
@@ -71,20 +107,18 @@ napi_value buffer(napi_env env, const voice::Samples& samples) {
     return result;
 }
 
-napi_value frame(napi_env env, const char* phase, ULONGLONG ms, int peak = 0) {
+napi_value frame(napi_env env, const char* phase, int peak) {
     napi_value obj{}, value{};
     if (napi_create_object(env, &obj) != napi_ok ||
         napi_create_string_utf8(env, phase, NAPI_AUTO_LENGTH, &value) != napi_ok ||
         napi_set_named_property(env, obj, "phase", value) != napi_ok ||
-        napi_create_double(env, static_cast<double>(ms), &value) != napi_ok ||
-        napi_set_named_property(env, obj, "ms", value) != napi_ok ||
         napi_create_int32(env, peak, &value) != napi_ok ||
         napi_set_named_property(env, obj, "peak", value) != napi_ok)
         return error(env, "recorder");
     return obj;
 }
 
-enum class Op { Arm, Poll, Finish, Cancel, Check };
+enum class Op { Start, Poll, Finish, Cancel, Check };
 
 template<Op op>
 napi_value call(napi_env env, napi_callback_info info) {
@@ -95,19 +129,17 @@ napi_value call(napi_env env, napi_callback_info info) {
     auto fail = [&](const char* code) { r.clear(); return error(env, code); };
     try {
         if constexpr (op == Op::Check) {
-            Edge edge{true};
-            if (edge.pressed(true) || edge.pressed(false) || !edge.pressed(true) || edge.pressed(true))
-                return error(env, "recorder");
             return buffer(env, voice::Samples(voice::rate / 2, 0));
         } else if constexpr (op == Op::Cancel) {
             r.clear();
             return nullptr;
-        } else if constexpr (op == Op::Arm) {
+        } else if constexpr (op == Op::Start) {
             if (r.window) return error(env, "busy");
             r.window = clientWindow();
             if (!r.foreground()) return fail("focus");
-            r.opened = GetTickCount64();
-            r.key.down = f8Down();
+            r.mic = std::make_unique<voice::Microphone>();
+            if (!r.mic->start()) return fail("recorder");
+            if (!r.foreground()) return fail("focus");
             return nullptr;
         } else if constexpr (op == Op::Finish) {
             if (!r.foreground()) return fail("focus");
@@ -118,22 +150,9 @@ napi_value call(napi_env env, napi_callback_info info) {
             return buffer(env, mic->samples);
         } else {
             if (!r.foreground()) return fail("focus");
-            const auto now = GetTickCount64();
-            const bool pressed = r.key.pressed(f8Down());
-            if (!r.mic) {
-                if (now - r.opened >= confirmMs) return fail("approval");
-                if (!pressed) return frame(env, "armed", confirmMs - (now - r.opened));
-                if (clientWindow() != r.window) return fail("focus");
-                r.mic = std::make_unique<voice::Microphone>();
-                if (!r.mic->start()) return fail("recorder");
-                r.started = now;
-                return frame(env, "recording", 0);
-            }
-            if (!r.mic->poll()) return fail("recorder");
-            const auto ms = now - r.started;
-            const bool done = (pressed && ms >= 200) || now - r.opened >= budgetMs ||
-                              ms >= voice::maxSeconds * 1000 || r.mic->samples.size() >= voice::maxSamples;
-            return frame(env, done ? "finish" : "recording", ms, r.mic->peak);
+            if (!r.mic || !r.mic->poll()) return fail("recorder");
+            const bool full = r.mic->samples.size() >= voice::maxSamples;
+            return frame(env, full ? "full" : "recording", r.mic->peak);
         }
     } catch (...) {
         return fail("recorder");
@@ -153,7 +172,8 @@ NAPI_MODULE_INIT() {
         return napi_create_function(env, name, NAPI_AUTO_LENGTH, fn, state, &value) == napi_ok &&
                napi_set_named_property(env, exports, name, value) == napi_ok;
     };
-    if (!expose("arm", call<Op::Arm>) || !expose("poll", call<Op::Poll>) ||
+    if (!expose("localClick", localClick) || !expose("start", call<Op::Start>) ||
+        !expose("poll", call<Op::Poll>) ||
         !expose("finish", call<Op::Finish>) || !expose("cancel", call<Op::Cancel>) ||
         !expose("selfTest", call<Op::Check>))
         return error(env, "recorder");

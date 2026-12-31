@@ -18,34 +18,41 @@ export function levelBar(peak) {
   return blocks[Math.round(7 * Math.sqrt(amplitude))]
 }
 
-export function content(run, zh) {
+export function content(run, zh, notice) {
   const t = (cn, en) => zh ? cn : en
   if (!run) {
     return {
-      line: t('点开始后按 F8 录音 · 最长 40 秒', 'Click Start, then press F8 · Up to 40 s'),
+      line: notice ? t(...notice) : t('点击开始说话，再点结束转写', 'Click Start to talk, then Stop to transcribe'),
       buttons: [{ label: t('开始', 'Start'), action: 'start', icon: 'mic', style: 'primary' }],
     }
   }
   const cmd = id => ({ id, args: { take: run.id } })
-  const buttons = [{ label: t('取消', 'Cancel'), action: cmd('cancel'), icon: 'remove', style: 'plain' }]
-  let line
-  if (run.phase === 'armed') {
-    line = t('**请在本机按 F8 开始录音**', '**Press F8 on this PC to record**') + ' · ' + Math.ceil(run.ms / 1000) + ' s'
-  } else if (run.phase === 'recording') {
-    const time = '00:' + String(Math.floor(run.ms / 1000)).padStart(2, '0')
-    line = t('**录音中**', '**Recording**') + '  ' + time + '  ' + run.bars
-    buttons.push({ label: t('完成并转写', 'Transcribe'), action: cmd('finish'), icon: 'stop', style: 'primary' })
-  } else {
-    line = t('**正在转写** · 结果将填入草稿', '**Transcribing** · Text goes into the draft')
+  const cancel = { label: t('取消', 'Cancel'), action: cmd('cancel'), icon: 'remove', style: 'plain' }
+  if (run.phase === 'transcribing') {
+    return { line: t('**正在转写**', '**Transcribing**'), buttons: [cancel] }
   }
-  return { line, buttons }
+  if (run.phase === 'ready') {
+    return {
+      line: t('**转写完成**', '**Transcript ready**'),
+      buttons: [{ label: t('填入草稿', 'Insert'), action: cmd('insert'), icon: 'mic', style: 'primary' }, cancel],
+    }
+  }
+  const line = run.phase === 'full'
+    ? t('录音已满，点结束转写', 'Recording full. Click Stop to transcribe')
+    : t('**录音中**', '**Recording**') + '  ' + run.bars
+  return {
+    line,
+    buttons: [{ label: t('结束', 'Stop'), action: cmd('finish'), icon: 'stop', style: 'primary' }, cancel],
+  }
 }
 
 export function createDock(current) {
   const listeners = new Set()
+  let notice
   function send(listener) {
     const run = current()
-    listener.emit(content(run?.scope === listener.scope ? run : null, listener.zh))
+    listener.emit(content(run?.scope === listener.scope ? run : null, listener.zh,
+      notice?.scope === listener.scope ? notice.text : undefined))
   }
   return {
     view,
@@ -55,7 +62,8 @@ export function createDock(current) {
       send(listener)
       return () => listeners.delete(listener)
     },
-    update(scope) {
+    update(scope, text) {
+      notice = text ? { scope, text } : undefined
       for (const listener of listeners) {
         if (listener.scope !== scope) continue
         try { send(listener) } catch { listeners.delete(listener) }

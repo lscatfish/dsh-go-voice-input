@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readConfig } from './config.js'
 import { createDock, levelBar, scopeKey } from './dock.js'
-import { openRecorder, readClip } from './recorder.js'
+import { capture, openRecorder } from './recorder.js'
 import { recognize } from './request.js'
 
 const messages = {
@@ -10,91 +10,190 @@ const messages = {
   recorder: ['录音失败，请检查麦克风和插件安装', 'Check the microphone and installation'],
   platform: ['需要 Windows x64 本机引擎', 'Requires a Windows x64 Host'],
   focus: ['请保持本机 DSH Go 窗口在前台', 'Keep DSH Go in front on the Windows PC'],
-  approval: ['未按 F8，已取消录音', 'No F8 confirmation. Cancelled.'],
+  local: ['请在本机 DSH Go 窗口点击语音按钮', 'Click Voice in the local DSH Go window'],
   short: ['录音太短，请重试', 'Recording too short. Try again.'],
   empty: ['未识别到语音', 'No speech detected'],
-  long: ['超过单次 2,000 字的回填限制，请分段录音', 'Over 2,000 characters. Use shorter clips'],
   timeout: ['转写超时，请缩短录音', 'Timed out. Try a shorter recording'],
   'api-key-invalid': ['请检查转写服务密钥', 'Check the transcription API key'],
   'rate-limited': ['服务繁忙，请稍后重试', 'ASR busy. Please try again'],
   failed: ['转写失败，请检查网络和 ASR 服务', 'Check the network and ASR service'],
 }
 
-export function createDictation({ configure = readConfig, open = openRecorder, transcribe = recognize } = {}) {
+// The Host accepts four insert effects per tap, each up to 2,000 code points.
+function insertBatch(run) {
+  const effects = []
+  while (run.offset < run.text.length && effects.length < 4) {
+    const chunk = run.text.slice(run.offset, run.offset + 2000)
+    effects.push({ type: 'insert', text: chunk.join('') })
+    run.offset += chunk.length
+  }
+  return effects
+}
+
+export function createDictation({
+  owner, configure = readConfig, open = openRecorder, transcribe = recognize, handoffMs = 55000,
+} = {}) {
   let current
   let disposed = false
   const ui = createDock(() => current)
+  const reason = error => Object.hasOwn(messages, error?.code) ? error.code : 'failed'
 
-  function invoke(scope, event) {
-    const zh = /^zh/i.test(event?.locale ?? '')
-    const toast = key => ({ type: 'toast', text: messages[key][zh ? 0 : 1] })
-    if (disposed) return []
-    if (current) return toast('busy')
+  function clear(run, notice) {
+    if (current !== run) return
+    current = undefined
+    run.cancel.abort()
+    run.audio?.fill(0)
+    run.audio = run.text = run.finish = undefined
+    ui.update(run.scope, notice)
+  }
+
+  function start(key, client, event, toast) {
     let config
     try { config = configure() } catch { return toast('config') }
-    const key = scopeKey(scope)
-    return {
-      pending: { label: zh ? '按 F8 开始或结束录音' : 'F8 start / stop', timeoutMs: 60000 },
-      async result(caller) {
-        if (disposed || caller.aborted) return []
-        if (current) return toast('busy')
-        const run = {
-          id: randomUUID(), scope: key, cancel: new AbortController(),
-          phase: 'armed', ms: 10000, bars: '▁'.repeat(16),
+    const cancel = new AbortController()
+    const signal = AbortSignal.any([cancel.signal, client.signal, ...(event.signal ? [event.signal] : [])])
+    if (signal.aborted) return []
+    const run = {
+      id: randomUUID(), scope: key, client, config, cancel, signal,
+      phase: 'recording', bars: '▁'.repeat(16),
+    }
+    current = run
+    signal.addEventListener('abort', () => clear(run), { once: true })
+    let next = 0
+    try {
+      run.finish = capture(open, signal, frame => {
+        if (frame.phase === 'full') {
+          // Stop the device at the memory ceiling. Still wait for Stop before upload.
+          run.audio = run.finish()
+          run.phase = 'full'
+        } else {
+          const now = performance.now()
+          if (now < next) return
+          next = now + 250
+          run.bars = run.bars.slice(1) + levelBar(frame.peak)
         }
-        current = run
-        const timeout = AbortSignal.timeout(58000)
-        const signal = AbortSignal.any([caller, run.cancel.signal, timeout])
-        let next = 0
-        let audio
+        ui.update(key)
+      }, error => clear(run, messages[reason(error)]))
+    } catch (error) {
+      clear(run)
+      return toast(reason(error))
+    }
+    ui.update(key)
+    return []
+  }
+
+  function insert(run) {
+    const batch = insertBatch(run)
+    if (run.offset === run.text.length) clear(run)
+    else {
+      run.phase = 'ready'
+      run.id = randomUUID()
+      ui.update(run.scope)
+    }
+    return batch
+  }
+
+  async function recognizeTake(run) {
+    try {
+      const result = await transcribe(run.audio, run.config, run.signal)
+      if (run.signal.aborted) return
+      if (!result.text.trim()) return 'empty'
+      run.text = Array.from(result.text)
+      run.offset = 0
+    } catch (error) {
+      return reason(error)
+    } finally {
+      run.audio?.fill(0)
+      run.audio = undefined
+    }
+  }
+
+  function finish(run, event, zh, toast) {
+    try {
+      // Closing the mic belongs to the stop click, even if the bridge later
+      // fails to return its pending acknowledgement.
+      run.audio ??= run.finish()
+    } catch (error) {
+      clear(run)
+      return toast(reason(error))
+    }
+    run.finish = undefined
+    run.phase = 'transcribing'
+    ui.update(run.scope)
+    const abort = () => clear(run)
+    event.signal?.addEventListener('abort', abort, { once: true })
+    return {
+      pending: { label: zh ? '正在转写' : 'Transcribing', timeoutMs: 60000 },
+      async result(caller) {
+        if (current !== run || caller.aborted) {
+          clear(run)
+          return []
+        }
+        caller.addEventListener('abort', abort, { once: true })
+        let timer
         try {
-          // Only this pending invocation can return the transcript. Additional
-          // taps control this take without ever receiving its text.
-          audio = await readClip(open, run, signal, frame => {
-            const now = performance.now()
-            if (frame.phase === run.phase && now < next) return
-            run.phase = frame.phase
-            run.ms = frame.ms
-            if (frame.phase === 'recording') run.bars = run.bars.slice(1) + levelBar(frame.peak)
-            next = now + (frame.phase === 'armed' ? 1000 : 250)
-            ui.update(key)
+          const work = recognizeTake(run)
+          const handoff = new Promise(resolve => {
+            timer = setTimeout(() => resolve('handoff'), handoffMs)
           })
-          signal.throwIfAborted()
-          run.phase = 'transcribing'
-          ui.update(key)
-          const result = await transcribe(audio, config, signal)
-          signal.throwIfAborted()
-          if (!result.text.trim()) return toast('empty')
-          if (Array.from(result.text).length > 2000) return toast('long')
-          return { type: 'insert', text: result.text }
-        } catch (error) {
-          if (caller.aborted || run.cancel.signal.aborted) return []
-          if (timeout.aborted) return toast('timeout')
-          return toast(Object.hasOwn(messages, error?.code) ? error.code : 'failed')
+          const outcome = await Promise.race([work, handoff])
+          if (current !== run) return []
+          if (outcome === 'handoff') {
+            // The stream must settle within 60 s. A slow ASR may keep working
+            // locally and offer the transcript on a new tap in this same chat.
+            work.then(error => {
+              if (current !== run) return
+              if (error) return clear(run, messages[error])
+              run.phase = 'ready'
+              ui.update(run.scope)
+            })
+            return []
+          }
+          if (outcome) {
+            clear(run)
+            return toast(outcome)
+          }
+          return insert(run)
         } finally {
-          if (audio) audio.fill(0)
-          current = undefined
-          ui.update(key)
+          clearTimeout(timer)
+          caller.removeEventListener('abort', abort)
+          event.signal?.removeEventListener('abort', abort)
         }
       },
     }
   }
 
-  // Ignore delayed clicks from a previous take and other conversations.
-  function control(scope, event) {
+  function invoke(scope, event) {
+    if (disposed || event.signal?.aborted) return []
+    const zh = /^zh/i.test(event.locale ?? '')
+    const toast = key => ({ type: 'toast', text: messages[key][zh ? 0 : 1] })
+    const key = scopeKey(scope)
+    const action = event.action ?? 'toggle'
     const run = current
-    if (!run || run.scope !== scopeKey(scope) || run.id !== event.value?.take) return []
-    if (event.action === 'cancel') run.cancel.abort()
-    if (event.action === 'finish' && run.phase === 'recording') run.finish?.()
-    return []
+    if (action !== 'toggle' && action !== 'start'
+      && (!run || run.scope !== key || run.id !== event.value?.take)) return []
+    if (run && (action === 'start' || run.scope !== key)) return toast('busy')
+    let client
+    try { client = owner() } catch (error) { return toast(reason(error)) }
+    if (!client || client.signal.aborted || (run && run.client !== client)) return toast('local')
+    if (!run) return start(key, client, event, toast)
+    if (action === 'cancel') {
+      clear(run)
+      return []
+    }
+    if (run.phase === 'ready' && (action === 'toggle' || action === 'insert')) return insert(run)
+    if ((run.phase === 'recording' || run.phase === 'full') && (action === 'toggle' || action === 'finish')) {
+      return finish(run, event, zh, toast)
+    }
+    return toast('busy')
   }
 
   return {
     invoke,
-    dock: { view: ui.view, data: ui.data, actions: { start: invoke, finish: control, cancel: control } },
+    dock: { view: ui.view, data: ui.data, actions: { start: invoke, finish: invoke, cancel: invoke, insert: invoke } },
     dispose() {
       disposed = true
-      current?.cancel.abort()
+      if (current) clear(current)
       ui.clear()
     },
   }
