@@ -7,5 +7,6 @@ export function apply(ctx) {
     const action = createDictation()
     host.effect(() => action.dispose, 'dsh-go-voice-input: cancel recording')
     host.dshGo.on('dictate', action.invoke)
+    if (typeof host.dshGo.dock === 'function') host.dshGo.dock('dictation', action.dock)
   })
 }

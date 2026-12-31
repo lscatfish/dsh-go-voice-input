@@ -35,20 +35,6 @@ inline std::vector<uint8_t> wave(const Samples& samples) {
     return wav;
 }
 
-inline bool emit(const Samples& samples) {
-    const auto wav = wave(samples);
-    if (wav.empty()) return false;
-    const HANDLE pipe = GetStdHandle(STD_OUTPUT_HANDLE);
-    size_t offset = 0;
-    while (offset < wav.size()) {
-        DWORD n = 0;
-        if (!WriteFile(pipe, wav.data() + offset, static_cast<DWORD>(wav.size() - offset), &n, nullptr)
-            || n == 0) return false;
-        offset += n;
-    }
-    return true;
-}
-
 class Microphone {
     static constexpr size_t count = 24;
     std::array<std::array<int16_t, rate / 20>, count> buffers_{};

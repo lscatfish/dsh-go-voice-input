@@ -5,11 +5,13 @@ param(
     [switch]$WithBridge
 )
 $ErrorActionPreference = 'Stop'
-$archive = 'dsh-go-voice-input-0.1.0.tgz'
+$archive = 'dsh-go-voice-input-0.2.0.tgz'
+$release = $archive -replace '^dsh-go-voice-input-|\.(tgz)$', ''
 $bridge = 'dsh-go-bridge-0.5.0.tgz'
 $revision = '6887ed0eb319a85e6316b33834aa3fe3e88939b0'
 $homeDir = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
 $profileFile = Join-Path $homeDir 'profiles\web\package.json'
+$bundleDir = Join-Path $homeDir 'profiles\web\node_modules\dsh-go-voice-input'
 $store = Join-Path $env:LOCALAPPDATA 'dsh-go-voice-input\packages'
 
 if (-not $DshGoDir) {
@@ -31,6 +33,14 @@ if (!(Test-Path -LiteralPath $node -PathType Leaf) -or !(Test-Path -LiteralPath 
 function Read-VoiceBundles {
     if (!(Test-Path -LiteralPath $profileFile)) { return }
     (Get-Content -LiteralPath $profileFile -Raw -Encoding UTF8 | ConvertFrom-Json).dsh.profile.bundles
+}
+
+function Read-VoiceVersion {
+    $manifest = Join-Path $bundleDir 'package.json'
+    if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) { return }
+    $package = Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($package.name -ne 'dsh-go-voice-input') { throw 'Unexpected package in the voice plugin directory.' }
+    return $package.version
 }
 
 function Get-VoiceHash([string]$Path) {
@@ -83,6 +93,8 @@ function Get-OfficialVoiceBridge {
     return (Resolve-Path -LiteralPath (Join-Path $bridgeDir $bridge)).Path
 }
 
+$platform = & $node -p "process.platform + '-' + process.arch"
+if ($LASTEXITCODE -ne 0 -or $platform -ne 'win32-x64') { throw 'This release requires Windows x64 Node.js.' }
 $version = & $node $cli --version
 if ($LASTEXITCODE -ne 0 -or $version -notin @('0.4.0-rc.2', '0.4.1-alpha.1')) {
     throw "Unsupported DSH Host version: $version"
@@ -99,7 +111,11 @@ $installed = @(Read-VoiceBundles)
 $add = @()
 $plugin = $null
 [void][IO.Directory]::CreateDirectory($store)
-if ($installed -notcontains 'dsh-go-voice-input') {
+$installedVersion = Read-VoiceVersion
+if ($installedVersion -and $installedVersion -notin @('0.1.0', $release)) {
+    throw "Found version $installedVersion. This installer only upgrades v0.1.0."
+}
+if ($installed -notcontains 'dsh-go-voice-input' -or $installedVersion -ne $release) {
     $plugin = Save-VoiceArchive $archive
 }
 if ($installed -notcontains 'dsh-go-bridge') {
@@ -125,6 +141,9 @@ $after = @(Read-VoiceBundles)
 if ($after -notcontains 'dsh-go-voice-input' -or $after -notcontains 'dsh-go-bridge') {
     throw 'Check the DSH web profile. A required bundle is missing.'
 }
+if ((Read-VoiceVersion) -ne $release -or !(Test-Path -LiteralPath (Join-Path $bundleDir 'bin\recorder.node') -PathType Leaf)) {
+    throw 'The Windows recorder or expected plugin version is missing.'
+}
 
 if ($useLocal -and !(Test-Path -LiteralPath $config)) {
     if ((Test-VoiceFile 'config.local.json') -ne $configHash) { throw 'Local ASR settings changed during installation.' }
@@ -135,4 +154,5 @@ if (!(Test-Path -LiteralPath $config)) {
     Write-Host 'Configure your ASR before first use. See config.example.json and README.md.'
     Write-Host "Settings: $config"
 }
-Write-Host 'Installed. Restart the local DSH web engine in DSH Go, then open a local chat.'
+Write-Host "Installed v$release. Restart the local DSH web engine in DSH Go, then open a local chat."
+Write-Host 'Click Start in the Dictation dock and press F8 on this PC. Press F8 again to transcribe.'

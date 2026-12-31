@@ -24,6 +24,7 @@ build/
 *.obj
 *.pdb
 *.exe
+*.node
 *.lib
 *.exp
 *.dmp

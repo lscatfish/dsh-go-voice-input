@@ -2,24 +2,32 @@
 
 [English](README.md) · [下载 Windows 安装包](https://github.com/lscatfish/dsh-go-voice-input/releases/latest)
 
-在 Windows 版 DSH Go 输入框上方增加 **语音输入**。点一下，电脑会弹出录音窗口。点 **开始录音**，说完点 **停止并转写**，文字会填进当前草稿，由你检查后发送。
+在 Windows 版 DSH Go 的聊天输入框上方录音和转写。语音发到你自己的 OpenAI 兼容转写服务，识别结果插入当前草稿，由你检查后发送。
 
-插件通过 [DSH Go 输入框扩展](https://github.com/ccch1mneyyy/dsh-Go/blob/v2.3.0/docs/plugins/slots.md) 调用随包提供的 Windows 录音程序，语音交给你配置的 OpenAI 兼容转写服务。无需改客户端、下载模型或启用 DeepSeek 官方语音包。
+v0.2.0 将录音放进了[原生聊天栏](https://github.com/ccch1mneyyy/dsh-Go/blob/v2.3.0/app/lib/ui/plugins/native/native_dock_slot.dart)。一个 npm 格式的 `.tgz` 包含插件和 Windows x64 的 `recorder.node`。录音模块由主机的 Node.js 直接加载，整个过程留在聊天页内。无需独立录音程序、客户端重编译、模型下载或 DeepSeek 官方语音包。
+
+## 使用
+
+1. 打开本机聊天，点 **语音输入 → 开始**，或点输入框上方的 **语音 · F8**。
+2. 保持 DSH Go 窗口在前台，在 10 秒内轻按一次 **F8**。看见“录音中”、计时和音量变化后开始说话。部分笔记本需要 **Fn + F8**。
+3. 再按一次 **F8**，或点 **完成并转写**。点 **取消** 或在录音时切到其他窗口会丢弃录音。达到时限后自动转写。
+
+F8 只在本次操作期间、对应的本机 DSH Go 窗口位于前台时生效。单独按 F8 不会启动录音。只有启动请求的连接能收到识别结果。请只确认自己发起的录音，避免将有麦克风的主机共享给不可信的客户端。
 
 ## 安装
 
 1. 在 Windows x64 的 DSH Go 里先打开一次「本机」的 DSH 会话。已用 DSH Go 2.3.0 附带的 DSH `0.4.0-rc.2` 和 `dsh-go-bridge` 0.5.0 验证主机协议。清单同时允许 DSH `0.4.1-alpha.1`。
-2. 到 [发布页](https://github.com/lscatfish/dsh-go-voice-input/releases/latest) 下载 `dsh-go-voice-input-0.1.0-windows-x64.zip`，对照发布页的 `SHA256SUMS` 校验后解压。脚本和录音程序未签名。核对来源并查看脚本后，双击 **Install.cmd**。便携版可在 PowerShell 执行 `.\Install.ps1 -DshGoDir '应用所在目录'`。脚本需要应用目录下的 `data\node` 已装有 DSH。
+2. 到 [发布页](https://github.com/lscatfish/dsh-go-voice-input/releases/latest) 下载 `dsh-go-voice-input-0.2.0-windows-x64.zip`，对照发布页的 `SHA256SUMS` 校验后解压。脚本和原生模块未签名。核对来源并查看脚本后，双击 **Install.cmd**。便携版可在 PowerShell 执行 `.\Install.ps1 -DshGoDir '应用所在目录'`。脚本需要应用目录下的 `data\node` 已装有 DSH。
 3. 如果提示缺少桥接组件，按 **Y** 同意安装，回车确认。公开版安装程序用 Git 下载[固定版本的上游源码](https://github.com/ccch1mneyyy/dsh-Go/tree/6887ed0eb319a85e6316b33834aa3fe3e88939b0/runtime/bridge/dsh-go-bridge)，用 npm 打包，DSH 安装依赖时可能还需联网。桥接也会带来其他主机功能和「伙伴」预设，请只装在可信主机上。
-4. 按下文配置转写服务，重启本机的 DSH Web 引擎，打开本机会话，输入框上方就能看到 **语音输入**。在其他 Agent 会话里使用时，先打开一次本机 DSH 会话，让桥接上线。
+4. 按下文配置转写服务，重启本机的 DSH Web 引擎，打开本机会话。其他 Agent 会话需要本机 DSH 的桥接保持在线。已有 v0.1.0 时安装器会直接升级该插件，保留原 ASR 配置。
 
 已有桥接组件时，也可以把发布页的 `.tgz` 保存在固定目录，再用 DSH Go 所用的 DSH 命令行安装。
 
 ```powershell
-dsh plugin --profile web add ./dsh-go-voice-input-0.1.0.tgz
+dsh plugin --profile web add ./dsh-go-voice-input-0.2.0.tgz
 ```
 
-安装器把包放在 `%LOCALAPPDATA%\dsh-go-voice-input\packages`，安装期间请保留此目录。安装器保留已注册的插件与已有 ASR 配置。要卸载语音插件，执行 `dsh plugin --profile web remove dsh-go-voice-input` 并重启本机引擎。
+安装器把包放在 `%LOCALAPPDATA%\dsh-go-voice-input\packages`，安装期间请保留此目录。要卸载语音插件，执行 `dsh plugin --profile web remove dsh-go-voice-input` 并重启本机引擎。
 
 ## 配置转写服务
 
@@ -46,16 +54,17 @@ dsh plugin --profile web add ./dsh-go-voice-input-0.1.0.tgz
 
 ## 时长、隐私和排查
 
-- 录音窗口等待本机确认 15 秒。按 **Esc** 或关窗丢弃录音。录音倒计时归零会自动转写。[桥接协议](https://github.com/ccch1mneyyy/dsh-Go/blob/v2.3.0/runtime/bridge/dsh-go-bridge/lib/native/limits.js) 限制一次操作最多 60 秒，单次回填最多 2,000 个字符。录音最长 40 秒，确认较晚时会缩短。长段落可以分次录入同一草稿。
-- 插件不申请读取聊天内容，录音在内存中传递，不写入磁盘。配置的转写服务接收音频，桥接与客户端接收识别文字。使用的是运行插件的 Windows 电脑麦克风，需要可交互的桌面。
-- 按钮没出现时，确认当前主机已运行 DSH 的 `web` 配置，插件与桥接都已启用，桥接的 HTTP 和 WebSocket 路由可达。只启动 Agent 主机或通过中转连接时，按钮可能不可用。录音失败时检查 Windows 的麦克风权限。
+- [桥接协议](https://github.com/ccch1mneyyy/dsh-Go/blob/v2.3.0/runtime/bridge/dsh-go-bridge/lib/native/limits.js) 限制一次操作最多 60 秒，单次插入最多 2,000 个字符。录音上限为 40 秒，确认与录音合计最多 45 秒。长段落可分次录入同一草稿。
+- 插件不申请读取聊天内容。录音在内存中传递，转写服务接收音频，桥接与客户端接收识别文字。录音设备是主机的 Windows 默认麦克风。插件在当前窗口内检查 F8 按键状态，不注册全局热键。转写阶段取消会停止等待，已上传的音频无法撤回。
+- 没有录音栏时，检查本机 `web` 配置、桥接、语音插件与 WebSocket 连接。展开折叠的语音栏，或从 **语音 · F8** 进入。只启动 Agent 主机或通过中转连接时可能没有原生插件入口。录音失败时检查 Windows 的麦克风权限和默认输入设备。
 - DeepSeek Harness 桌面端有独立的 `desktop` 配置。本项目装在 DSH Go 本机的 `web` 配置中。
 
 ## 构建
 
-在装有 MSVC、Windows SDK、Node.js 22.19+ 和 npm 的 x64 开发者命令行里执行以下命令。
+使用 Windows x64、MSVC、Windows SDK、Node.js 22.19+ 和 npm。构建使用稳定的 Node-API v8。默认读取 node-gyp 缓存中的 Node.js 24.11.1 开发文件，也可以设置 `NODE_SDK_DIR` 指向含 `include/node/node_api.h` 与 `x64/node.lib` 的目录。在 x64 开发者命令行执行以下命令。
 
 ```powershell
+npx --yes node-gyp@11.5.0 install 24.11.1 --arch=x64
 npm ci --ignore-scripts
 npm test
 npm run build
@@ -63,6 +72,6 @@ npm run bundle
 powershell -NoProfile -File scripts/package-release.ps1
 ```
 
-构建时会验证录音程序架构、静音 WAV 和隐藏窗口的创建与关闭，不启用麦克风。产物在 `dist` 下。宿主联调请使用独立的 `DSH_HOME`。
+构建会检查 `.node` 架构、加载、按键边沿和静音 WAV。单元测试使用模拟录音设备，不启用麦克风。产物在 `dist` 下。宿主联调请使用独立的 `DSH_HOME`。
 
 [MIT 许可证](LICENSE) · 社区独立项目。

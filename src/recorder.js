@@ -1,8 +1,7 @@
-import { spawn } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
 import { AsrError } from './error.js'
 
-const exe = fileURLToPath(new URL('../bin/dsh-go-recorder.exe', import.meta.url))
+const require = createRequire(import.meta.url)
 const maxBytes = 44 + 40 * 32000
 
 export function validateRecording(data) {
@@ -17,36 +16,65 @@ export function validateRecording(data) {
   return data
 }
 
-// No shell, file arguments, server addresses or credentials are passed to the recorder.
-export function capture(signal, chinese) {
-  signal.throwIfAborted()
+// Loading the JS bundle never opens the device. Only the native arm / F8
+// handshake can enter capture. No child process or audio file is involved.
+export function openRecorder() {
   if (process.platform !== 'win32' || process.arch !== 'x64') {
-    throw new AsrError('platform', 'This build requires a Windows x64 Host.')
+    throw new AsrError('platform', 'Requires a Windows x64 Host.')
   }
+  let device
+  try { device = require('../bin/recorder.node') }
+  catch { throw new AsrError('recorder', 'Reinstall the Windows x64 release.') }
+  device.arm()
+  return device
+}
+
+// WinMM buffers on the device. Poll on Node's own loop and update the dock
+// separately at its slower refresh rate. Abort always closes the mic first.
+export function readClip(open, run, signal, onFrame) {
+  signal.throwIfAborted()
+  const device = open()
   return new Promise((resolve, reject) => {
-    const child = spawn(exe, [chinese ? '--zh' : '--en'], {
-      stdio: ['ignore', 'pipe', 'ignore'],
-      env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR },
-      cwd: fileURLToPath(new URL('../bin/', import.meta.url)),
-    })
-    const cancel = () => child.kill()
-    signal.addEventListener('abort', cancel, { once: true })
-    let size = 0
-    let failed = false
-    const chunks = []
-    child.on('error', () => { failed = true })
-    child.stdout.on('error', () => { failed = true; cancel() })
-    child.stdout.on('data', chunk => {
-      size += chunk.length
-      if (size > maxBytes) { failed = true; cancel() }
-      else chunks.push(chunk)
-    })
-    child.once('close', code => {
-      signal.removeEventListener('abort', cancel)
-      if (signal.aborted) return reject(signal.reason)
-      if (!failed && code === 2) return resolve(null)
-      if (failed || code !== 0) return reject(new AsrError('recorder', 'Recorder unavailable.'))
-      resolve(Buffer.concat(chunks))
-    })
+    let timer
+    let closed = false
+    function release() {
+      if (closed) return
+      closed = true
+      clearInterval(timer)
+      signal.removeEventListener('abort', abort)
+      process.off('exit', release)
+      run.finish = undefined
+      try { device.cancel() }
+      catch { reject(new AsrError('recorder', 'Could not reset the device.')) }
+    }
+    function fail(error) {
+      if (closed) return
+      release()
+      reject(error)
+    }
+    function abort() { fail(signal.reason) }
+    run.finish = () => {
+      if (closed) return
+      try {
+        const audio = validateRecording(device.finish())
+        release()
+        resolve(audio)
+      } catch (error) { fail(error) }
+    }
+    function tick() {
+      if (closed) return
+      try {
+        const frame = device.poll()
+        if (frame.phase === 'finish') run.finish()
+        else onFrame(frame)
+      } catch (error) { fail(error) }
+    }
+    // Explicit process.exit() can skip Node-API environment cleanup.
+    // Close synchronously while the addon is still loaded.
+    process.once('exit', release)
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) return abort()
+    timer = setInterval(tick, 20)
+    tick()
   })
 }
