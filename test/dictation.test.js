@@ -12,7 +12,7 @@ const scope = { sessionId: 'demo', backend: 'dsh' }
 const event = { locale: 'zh-CN' }
 
 function setup(t, options = {}) {
-  const seen = { opens: 0, closes: 0, posts: 0, changes: [] }
+  const seen = { opens: 0, closes: 0, posts: 0 }
   const device = {
     poll: () => ({ phase: 'recording', peak: 17000 }),
     finish: wave,
@@ -27,24 +27,20 @@ function setup(t, options = {}) {
     transcribe: async () => { seen.posts++; return { text: '你好，DSH Go。' } },
     ...options,
   })
-  const unsubscribe = action.dock.data(scope, d => seen.changes.push(d), event)
-  t.after(() => { unsubscribe(); action.dispose() })
-  const last = () => seen.changes.at(-1)
-  const tap = (id, target = scope, controls = last().buttons) => {
-    const button = controls.find(b => (b.action?.id ?? b.action) === id)
-    assert.ok(button, 'Button missing: ' + id)
-    return action.dock.actions[id](target, { ...event, action: id, value: button.action.args })
-  }
-  const toggle = () => action.invoke(scope, event)
-  return { seen, device, action, client, tap, last, toggle }
+  t.after(() => action.dispose())
+  const toggle = (target = scope) => action.invoke(target, event)
+  return { seen, device, action, client, toggle }
 }
 
-test('one capsule and one dock, no chat permissions or recording on load', () => {
+test('one capsule without a dock, no chat permissions or recording on load', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)))
   assert.equal(pkg.dshGo.wants, undefined)
-  const { 'composer.actions': [item], 'composer.docks': [dock] } = pkg.dshGo.contributes
+  assert.deepEqual(Object.keys(pkg.dshGo.contributes), ['composer.actions'])
+  const items = pkg.dshGo.contributes['composer.actions']
+  assert.equal(items.length, 1)
+  const [item] = items
   assert.deepEqual(item.backends, ['*'])
-  assert.deepEqual(dock.backends, ['*'])
+  assert.equal(item.icon, 'mic')
   let teardown, start
   apply({
     inject(names, bind) {
@@ -54,11 +50,7 @@ test('one capsule and one dock, no chat permissions or recording on load', () =>
         effect(fn) { teardown = fn() },
         dshGo: {
           on(id, fn) { assert.equal(id, item.id); start = fn },
-          dock(id, def) {
-            assert.equal(id, dock.id)
-            assert.equal(def.actions.start, start)
-            assert.equal(def.view.type, 'stack')
-          },
+          dock() { assert.fail('duplicate dock') },
         },
       })
     },
@@ -68,21 +60,18 @@ test('one capsule and one dock, no chat permissions or recording on load', () =>
 })
 
 test('one tap immediately records, the same button stops and inserts once', async t => {
-  const { tap, last, seen } = setup(t)
-  assert.equal(last().buttons[0].action, 'start')
-  assert.deepEqual(tap('start'), [])
+  const { toggle, seen } = setup(t)
+  const status = toggle()
+  assert.equal(status.type, 'toast')
+  assert.match(status.text, /录音中/)
+  assert.doesNotMatch(status.text, /F8|倒计时|秒|[0-9]+:|确认/)
   assert.equal(seen.opens, 1)
-  assert.equal(last().buttons[0].action.id, 'finish')
-  assert.match(last().line, /录音中/)
-  assert.doesNotMatch(JSON.stringify(seen.changes), /F8|倒计时|秒|[0-9]+:|确认/)
   assert.equal(seen.posts, 0)
-  const done = tap('finish')
+  const done = toggle()
   assert.equal(seen.closes, 1)
   assert.equal(done.pending.timeoutMs, 60000)
   assert.deepEqual(await done.result(new AbortController().signal), [{ type: 'insert', text: '你好，DSH Go。' }])
   assert.equal(seen.posts, 1)
-  assert.doesNotMatch(JSON.stringify(seen.changes), /你好|demo/)
-  assert.equal(last().buttons[0].action, 'start')
 })
 
 test('the capsule toggles the same take and a 65-second WAV stays intact', async t => {
@@ -97,7 +86,7 @@ test('the capsule toggles the same take and a 65-second WAV stays intact', async
       return { text: 'done' }
     },
   })
-  assert.deepEqual(toggle(), [])
+  assert.equal(toggle().type, 'toast')
   assert.equal(seen.closes, 0)
   const reply = toggle()
   assert.equal(seen.closes, 1)
@@ -105,40 +94,32 @@ test('the capsule toggles the same take and a 65-second WAV stays intact', async
   assert.ok(data.every(byte => !byte))
 })
 
-test('cross-session, stale and non-local controls never end a take or obtain text', t => {
+test('cross-session and non-local controls never end a take or obtain text', t => {
   const first = new AbortController()
   let current = first
-  const { action, tap, last, seen, toggle } = setup(t, { owner: () => current })
-  tap('start')
-  const stale = last().buttons
-  tap('cancel')
-  tap('start')
+  const { seen, toggle } = setup(t, { owner: () => current })
+  toggle()
   for (const other of [{ ...scope, sessionId: 'other' }, { ...scope, backend: 'codex' }]) {
-    let data
-    action.dock.data(other, d => { data = d }, event)()
-    assert.equal(data.buttons[0].action, 'start')
-    assert.deepEqual(tap('cancel', other), [])
-    assert.deepEqual(tap('finish', other), [])
+    assert.equal(toggle(other).type, 'toast')
+    assert.equal(seen.closes, 0)
   }
-  assert.deepEqual(tap('finish', scope, stale), [])
   current = new AbortController()
-  assert.equal(tap('finish').type, 'toast')
+  assert.equal(toggle().type, 'toast')
   current = undefined
   assert.equal(toggle().type, 'toast')
-  assert.equal(seen.closes, 1)
+  assert.equal(seen.closes, 0)
   assert.equal(seen.posts, 0)
   first.abort()
-  assert.equal(seen.closes, 2)
+  assert.equal(seen.closes, 1)
   assert.equal(toggle().type, 'toast')
-  assert.equal(seen.opens, 2)
+  assert.equal(seen.opens, 1)
 })
 
-test('disconnect, explicit cancel and unload close the mic without uploading', t => {
-  for (const way of ['disconnect', 'cancel', 'unload']) {
-    const { tap, action, seen, client } = setup(t)
-    tap('start')
+test('disconnect and unload close the mic without uploading', t => {
+  for (const way of ['disconnect', 'unload']) {
+    const { toggle, action, seen, client } = setup(t)
+    toggle()
     if (way === 'disconnect') client.abort()
-    else if (way === 'cancel') tap('cancel')
     else action.dispose()
     assert.equal(seen.closes, 1)
     assert.equal(seen.posts, 0)
@@ -146,40 +127,39 @@ test('disconnect, explicit cancel and unload close the mic without uploading', t
 })
 
 test('loss of foreground stops capture and does not send a clip', async t => {
-  const { toggle, seen, last } = setup(t, { device: {
+  const { toggle, seen } = setup(t, { device: {
     poll() { throw Object.assign(new Error('secret'), { code: 'focus' }) },
   } })
   toggle()
   await delay(70)
   assert.equal(seen.closes, 1)
   assert.equal(seen.posts, 0)
-  assert.match(last().line, /前台/)
-  assert.equal(last().buttons[0].action, 'start')
+  assert.match(toggle().text, /前台/)
 })
 
 test('at the memory ceiling, stop capture but wait for Stop before upload', async t => {
-  const { tap, seen, last } = setup(t, { device: { poll: () => ({ phase: 'full' }) } })
-  tap('start')
+  const { toggle, seen } = setup(t, { device: { poll: () => ({ phase: 'full' }) } })
+  toggle()
   await delay(70)
   assert.equal(seen.closes, 1)
   assert.equal(seen.posts, 0)
-  assert.match(last().line, /已满/)
-  await tap('finish').result(new AbortController().signal)
+  await toggle().result(new AbortController().signal)
   assert.equal(seen.posts, 1)
 })
 
 test('cancellation during transcription aborts ASR and ignores a late response', async t => {
   let signal
-  const { tap } = setup(t, {
+  const { toggle } = setup(t, {
     transcribe: async (_audio, _config, abort) => {
       signal = abort
       await new Promise(resolve => abort.addEventListener('abort', resolve, { once: true }))
       return { text: 'late' }
     },
   })
-  tap('start')
-  const done = tap('finish').result(new AbortController().signal)
-  tap('cancel')
+  toggle()
+  const caller = new AbortController()
+  const done = toggle().result(caller.signal)
+  caller.abort()
   assert.ok(signal.aborted)
   assert.deepEqual(await done, [])
 })
@@ -212,15 +192,13 @@ test('bad configuration, device and ASR failures expose no private detail', asyn
 
 test('slow recognition outlives the bridge wait and stays in the same chat', async t => {
   const done = Promise.withResolvers()
-  const { tap, last } = setup(t, { handoffMs: 2, transcribe: () => done.promise })
-  tap('start')
-  assert.deepEqual(await tap('finish').result(new AbortController().signal), [])
+  const { toggle } = setup(t, { handoffMs: 2, transcribe: () => done.promise })
+  toggle()
+  assert.match((await toggle().result(new AbortController().signal)).text, /稍后/)
   done.resolve({ text: 'private' })
   await delay(0)
-  assert.doesNotMatch(JSON.stringify(last()), /private/)
-  assert.deepEqual(tap('insert', { ...scope, sessionId: 'other' }), [])
-  assert.deepEqual(tap('insert'), [{ type: 'insert', text: 'private' }])
-  assert.equal(last().buttons[0].action, 'start')
+  assert.equal(toggle({ ...scope, sessionId: 'other' }).type, 'toast')
+  assert.deepEqual(toggle(), [{ type: 'insert', text: 'private' }])
 })
 
 test('long transcripts are inserted in ordered batches without cutting Unicode', async t => {
@@ -229,8 +207,8 @@ test('long transcripts are inserted in ordered batches without cutting Unicode',
   toggle()
   const first = await toggle().result(new AbortController().signal)
   assert.equal(first.length, 4)
-  const batch = [...first, ...tap('insert')]
+  assert.equal(first.at(-1).type, "toast")
+  const batch = [...first.slice(0, -1), ...toggle()]
   assert.ok(batch.every(e => e.type === 'insert' && Array.from(e.text).length <= 2000))
   assert.equal(batch.map(e => e.text).join(''), text)
-  assert.equal(last().buttons[0].action, 'start')
 })

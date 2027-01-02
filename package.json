@@ -1,6 +1,6 @@
 {
   "name": "dsh-go-voice-input",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "description": "Windows dictation for the DSH Go composer using your own OpenAI-compatible speech service.",
   "author": "lscatfish",
@@ -59,16 +59,6 @@
             "en": "Voice"
           },
           "icon": "mic"
-        }
-      ],
-      "composer.docks": [
-        {
-          "id": "dictation",
-          "backends": ["*"],
-          "title": { "zh": "语音输入", "en": "Dictation" },
-          "icon": "mic",
-          "collapsible": true,
-          "defaultCollapsed": false
         }
       ]
     }

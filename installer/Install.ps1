@@ -5,7 +5,7 @@ param(
     [switch]$WithBridge
 )
 $ErrorActionPreference = 'Stop'
-$archive = 'dsh-go-voice-input-0.2.1.tgz'
+$archive = 'dsh-go-voice-input-0.2.2.tgz'
 $release = $archive -replace '^dsh-go-voice-input-|\.(tgz)$', ''
 $bridge = 'dsh-go-bridge-0.5.0.tgz'
 $revision = '6887ed0eb319a85e6316b33834aa3fe3e88939b0'
@@ -112,8 +112,8 @@ $add = @()
 $plugin = $null
 [void][IO.Directory]::CreateDirectory($store)
 $installedVersion = Read-VoiceVersion
-if ($installedVersion -and $installedVersion -notin @('0.1.0', '0.2.0', $release)) {
-    throw "Found version $installedVersion. This installer supports upgrades from v0.1.0 or v0.2.0."
+if ($installedVersion -and $installedVersion -notin @('0.1.0', '0.2.0', '0.2.1', $release)) {
+    throw "Found version $installedVersion. This installer supports upgrades from v0.1.0, v0.2.0 or v0.2.1."
 }
 if ($installed -notcontains 'dsh-go-voice-input' -or $installedVersion -ne $release) {
     $plugin = Save-VoiceArchive $archive
@@ -155,4 +155,4 @@ if (!(Test-Path -LiteralPath $config)) {
     Write-Host "Settings: $config"
 }
 Write-Host "Installed v$release. Restart the local DSH web engine in DSH Go, then open a local chat."
-Write-Host 'Click Start in Dictation to record. Click Stop to transcribe into the draft.'
+Write-Host 'Click Voice to record. Click Voice again to transcribe into the draft.'

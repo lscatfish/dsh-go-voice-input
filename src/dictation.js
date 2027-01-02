@@ -1,10 +1,11 @@
-import { randomUUID } from 'node:crypto'
 import { readConfig } from './config.js'
-import { createDock, levelBar, scopeKey } from './dock.js'
 import { capture, openRecorder } from './recorder.js'
 import { recognize } from './request.js'
 
 const messages = {
+  recording: ['录音中，再点「语音」结束', 'Recording. Click Voice again to stop.'],
+  waiting: ['还在转写，稍后再点「语音」填入草稿', 'Still transcribing. Click Voice later to insert.'],
+  more: ['还有文字，再点「语音」继续填入', 'Click Voice again to insert more.'],
   busy: ['已有录音或转写任务', 'Dictation is already running'],
   config: ['请在 Windows 主机配置 ASR 地址和密钥', 'Check the ASR settings on Windows'],
   recorder: ['录音失败，请检查麦克风和插件安装', 'Check the microphone and installation'],
@@ -22,7 +23,8 @@ const messages = {
 // The Host accepts four insert effects per tap, each up to 2,000 code points.
 function insertBatch(run) {
   const effects = []
-  while (run.offset < run.text.length && effects.length < 4) {
+  const limit = run.text.length - run.offset > 8000 ? 3 : 4
+  while (run.offset < run.text.length && effects.length < limit) {
     const chunk = run.text.slice(run.offset, run.offset + 2000)
     effects.push({ type: 'insert', text: chunk.join('') })
     run.offset += chunk.length
@@ -35,16 +37,16 @@ export function createDictation({
 } = {}) {
   let current
   let disposed = false
-  const ui = createDock(() => current)
+  let failure
   const reason = error => Object.hasOwn(messages, error?.code) ? error.code : 'failed'
 
-  function clear(run, notice) {
+  function clear(run, error) {
     if (current !== run) return
     current = undefined
     run.cancel.abort()
     run.audio?.fill(0)
     run.audio = run.text = run.finish = undefined
-    ui.update(run.scope, notice)
+    if (error) failure = { scope: run.scope, client: run.client, error }
   }
 
   function start(key, client, event, toast) {
@@ -54,41 +56,32 @@ export function createDictation({
     const signal = AbortSignal.any([cancel.signal, client.signal, ...(event.signal ? [event.signal] : [])])
     if (signal.aborted) return []
     const run = {
-      id: randomUUID(), scope: key, client, config, cancel, signal,
-      phase: 'recording', bars: '▁'.repeat(16),
+      scope: key, client, config, cancel, signal,
+      phase: 'recording',
     }
     current = run
     signal.addEventListener('abort', () => clear(run), { once: true })
-    let next = 0
     try {
       run.finish = capture(open, signal, frame => {
         if (frame.phase === 'full') {
           // Stop the device at the memory ceiling. Still wait for Stop before upload.
           run.audio = run.finish()
           run.phase = 'full'
-        } else {
-          const now = performance.now()
-          if (now < next) return
-          next = now + 250
-          run.bars = run.bars.slice(1) + levelBar(frame.peak)
         }
-        ui.update(key)
-      }, error => clear(run, messages[reason(error)]))
+      }, error => clear(run, reason(error)))
     } catch (error) {
       clear(run)
       return toast(reason(error))
     }
-    ui.update(key)
-    return []
+    return toast('recording')
   }
 
-  function insert(run) {
+  function insert(run, toast) {
     const batch = insertBatch(run)
     if (run.offset === run.text.length) clear(run)
     else {
       run.phase = 'ready'
-      run.id = randomUUID()
-      ui.update(run.scope)
+      batch.push(toast('more'))
     }
     return batch
   }
@@ -119,7 +112,6 @@ export function createDictation({
     }
     run.finish = undefined
     run.phase = 'transcribing'
-    ui.update(run.scope)
     const abort = () => clear(run)
     event.signal?.addEventListener('abort', abort, { once: true })
     return {
@@ -143,17 +135,16 @@ export function createDictation({
             // locally and offer the transcript on a new tap in this same chat.
             work.then(error => {
               if (current !== run) return
-              if (error) return clear(run, messages[error])
+              if (error) return clear(run, error)
               run.phase = 'ready'
-              ui.update(run.scope)
             })
-            return []
+            return toast('waiting')
           }
           if (outcome) {
             clear(run)
             return toast(outcome)
           }
-          return insert(run)
+          return insert(run, toast)
         } finally {
           clearTimeout(timer)
           caller.removeEventListener('abort', abort)
@@ -167,34 +158,29 @@ export function createDictation({
     if (disposed || event.signal?.aborted) return []
     const zh = /^zh/i.test(event.locale ?? '')
     const toast = key => ({ type: 'toast', text: messages[key][zh ? 0 : 1] })
-    const key = scopeKey(scope)
-    const action = event.action ?? 'toggle'
+    const key = JSON.stringify([scope.backend ?? 'dsh', scope.sessionId ?? null])
     const run = current
-    if (action !== 'toggle' && action !== 'start'
-      && (!run || run.scope !== key || run.id !== event.value?.take)) return []
-    if (run && (action === 'start' || run.scope !== key)) return toast('busy')
+    if (run && run.scope !== key) return toast('busy')
     let client
     try { client = owner() } catch (error) { return toast(reason(error)) }
     if (!client || client.signal.aborted || (run && run.client !== client)) return toast('local')
-    if (!run) return start(key, client, event, toast)
-    if (action === 'cancel') {
-      clear(run)
-      return []
+    if (!run) {
+      const previous = failure
+      failure = undefined
+      if (previous?.scope === key && previous.client === client) return toast(previous.error)
+      return start(key, client, event, toast)
     }
-    if (run.phase === 'ready' && (action === 'toggle' || action === 'insert')) return insert(run)
-    if ((run.phase === 'recording' || run.phase === 'full') && (action === 'toggle' || action === 'finish')) {
-      return finish(run, event, zh, toast)
-    }
-    return toast('busy')
+    if (run.phase === 'ready') return insert(run, toast)
+    if (run.phase === 'recording' || run.phase === 'full') return finish(run, event, zh, toast)
+    return toast('waiting')
   }
 
   return {
     invoke,
-    dock: { view: ui.view, data: ui.data, actions: { start: invoke, finish: invoke, cancel: invoke, insert: invoke } },
     dispose() {
       disposed = true
       if (current) clear(current)
-      ui.clear()
+      failure = undefined
     },
   }
 }
