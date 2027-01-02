@@ -35,13 +35,13 @@ function setup(t, options = {}) {
 test('one capsule without a dock, no chat permissions or recording on load', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)))
   assert.equal(pkg.dshGo.wants, undefined)
-  assert.deepEqual(Object.keys(pkg.dshGo.contributes), ['composer.actions'])
+  assert.deepEqual(Object.keys(pkg.dshGo.contributes), ['composer.strip', 'composer.actions'])
   const items = pkg.dshGo.contributes['composer.actions']
   assert.equal(items.length, 1)
   const [item] = items
   assert.deepEqual(item.backends, ['*'])
   assert.equal(item.icon, 'mic')
-  let teardown, start
+  let teardown, start, subscribe
   apply({
     inject(names, bind) {
       assert.deepEqual(names, ['dshGo'])
@@ -50,11 +50,19 @@ test('one capsule without a dock, no chat permissions or recording on load', () 
         effect(fn) { teardown = fn() },
         dshGo: {
           on(id, fn) { assert.equal(id, item.id); start = fn },
+          strip(id, fn) {
+            assert.equal(id, pkg.dshGo.contributes['composer.strip'][0].id)
+            subscribe = fn
+          },
           dock() { assert.fail('duplicate dock') },
         },
       })
     },
   })
+  const frames = []
+  const unsubscribe = subscribe(scope, frame => frames.push(frame))
+  assert.deepEqual(frames, [{ text: '' }])
+  unsubscribe()
   teardown()
   assert.deepEqual(start(scope, event), [])
 })

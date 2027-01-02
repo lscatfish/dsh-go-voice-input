@@ -11,6 +11,13 @@ export function apply(ctx) {
       action.dispose()
       client.dispose()
     }, 'dsh-go-voice-input: cancel recording')
+    // DSH Go releases the tap's socket hold after each invocation. Keep a
+    // live subscription so the verified owner survives between taps. Empty
+    // strip data takes no visible row and contains no audio or draft text.
+    host.dshGo.strip('voice-session', (_scope, emit) => {
+      emit({ text: '' })
+      return () => {}
+    })
     host.dshGo.on('dictate', action.invoke)
   })
 }

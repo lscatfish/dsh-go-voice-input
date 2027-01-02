@@ -4,7 +4,7 @@
 
 在 Windows 版 DSH Go 的聊天输入框上方录音和转写。语音发到你自己的 OpenAI 兼容转写服务，识别结果插入当前草稿，由你检查后发送。
 
-v0.2.2 在输入框上方只保留一颗麦克风按钮。一个 npm 格式的 `.tgz` 包含插件和 Windows x64 的 `recorder.node`。录音模块由主机的 Node.js 直接加载，整个过程留在聊天页内。无需独立录音程序、客户端重编译、模型下载或 DeepSeek 官方语音包。
+v0.2.3 在输入框上方只保留一颗麦克风按钮。插件通过空白状态订阅维持两次点击之间的连接，不增加可见行。一个 npm 格式的 `.tgz` 包含插件和 Windows x64 的 `recorder.node`。录音模块由主机的 Node.js 直接加载，整个过程留在聊天页内。无需独立录音程序、客户端重编译、模型下载或 DeepSeek 官方语音包。
 
 ## 使用
 
@@ -16,14 +16,14 @@ v0.2.2 在输入框上方只保留一颗麦克风按钮。一个 npm 格式的 `
 ## 安装
 
 1. 在 Windows x64 的 DSH Go 里先打开一次「本机」的 DSH 会话。已用 DSH Go 2.4.0 附带的 DSH `0.4.0-rc.2` 和 `dsh-go-bridge` 0.5.0 验证主机协议。清单同时允许 DSH `0.4.1-alpha.1`。
-2. 到 [发布页](https://github.com/lscatfish/dsh-go-voice-input/releases/latest) 下载 `dsh-go-voice-input-0.2.2-windows-x64.zip`，对照发布页的 `SHA256SUMS` 校验后解压。脚本和原生模块未签名。核对来源并查看脚本后，双击 **Install.cmd**。便携版可在 PowerShell 执行 `.\Install.ps1 -DshGoDir '应用所在目录'`。脚本需要应用目录下的 `data\node` 已装有 DSH。
+2. 到 [发布页](https://github.com/lscatfish/dsh-go-voice-input/releases/latest) 下载 `dsh-go-voice-input-0.2.3-windows-x64.zip`，对照发布页的 `SHA256SUMS` 校验后解压。脚本和原生模块未签名。核对来源并查看脚本后，双击 **Install.cmd**。便携版可在 PowerShell 执行 `.\Install.ps1 -DshGoDir '应用所在目录'`。脚本需要应用目录下的 `data\node` 已装有 DSH。
 3. 如果提示缺少桥接组件，按 **Y** 同意安装，回车确认。公开版安装程序用 Git 下载[固定版本的上游源码](https://github.com/ccch1mneyyy/dsh-Go/tree/6887ed0eb319a85e6316b33834aa3fe3e88939b0/runtime/bridge/dsh-go-bridge)，用 npm 打包，DSH 安装依赖时可能还需联网。桥接也会带来其他主机功能和「伙伴」预设，请只装在可信主机上。
-4. 按下文配置转写服务，重启本机的 DSH Web 引擎，打开本机会话。其他 Agent 会话需要本机 DSH 的桥接保持在线。已有 v0.1.0、v0.2.0 或 v0.2.1 时安装器会直接升级该插件，保留原 ASR 配置。
+4. 按下文配置转写服务，重启本机的 DSH Web 引擎，打开本机会话。其他 Agent 会话需要本机 DSH 的桥接保持在线。已有 v0.1.0、v0.2.0、v0.2.1 或 v0.2.2 时安装器会直接升级该插件，保留原 ASR 配置。
 
 已有桥接组件时，也可以把发布页的 `.tgz` 保存在固定目录，再用 DSH Go 所用的 DSH 命令行安装。
 
 ```powershell
-dsh plugin --profile web add ./dsh-go-voice-input-0.2.2.tgz
+dsh plugin --profile web add ./dsh-go-voice-input-0.2.3.tgz
 ```
 
 安装器把包放在 `%LOCALAPPDATA%\dsh-go-voice-input\packages`，安装期间请保留此目录。要卸载语音插件，执行 `dsh plugin --profile web remove dsh-go-voice-input` 并重启本机引擎。
