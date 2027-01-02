@@ -5,7 +5,7 @@ param(
     [switch]$WithBridge
 )
 $ErrorActionPreference = 'Stop'
-$archive = 'dsh-go-voice-input-0.2.3.tgz'
+$archive = 'dsh-go-voice-input-0.2.4.tgz'
 $release = $archive -replace '^dsh-go-voice-input-|\.(tgz)$', ''
 $bridge = 'dsh-go-bridge-0.5.0.tgz'
 $revision = '6887ed0eb319a85e6316b33834aa3fe3e88939b0'
@@ -112,8 +112,8 @@ $add = @()
 $plugin = $null
 [void][IO.Directory]::CreateDirectory($store)
 $installedVersion = Read-VoiceVersion
-if ($installedVersion -and $installedVersion -notin @('0.1.0', '0.2.0', '0.2.1', '0.2.2', $release)) {
-    throw "Found version $installedVersion. This installer supports upgrades from v0.1.0, v0.2.0, v0.2.1 or v0.2.2."
+if ($installedVersion -and $installedVersion -notin @('0.1.0', '0.2.0', '0.2.1', '0.2.2', '0.2.3', $release)) {
+    throw "Found version $installedVersion. This installer supports upgrades from v0.1.0, v0.2.0, v0.2.1, v0.2.2 or v0.2.3."
 }
 if ($installed -notcontains 'dsh-go-voice-input' -or $installedVersion -ne $release) {
     $plugin = Save-VoiceArchive $archive

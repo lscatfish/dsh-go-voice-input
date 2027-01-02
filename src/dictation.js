@@ -3,7 +3,6 @@ import { capture, openRecorder } from './recorder.js'
 import { recognize } from './request.js'
 
 const messages = {
-  recording: ['录音中，再点「语音」结束', 'Recording. Click Voice again to stop.'],
   waiting: ['还在转写，稍后再点「语音」填入草稿', 'Still transcribing. Click Voice later to insert.'],
   more: ['还有文字，再点「语音」继续填入', 'Click Voice again to insert more.'],
   busy: ['已有录音或转写任务', 'Dictation is already running'],
@@ -18,6 +17,21 @@ const messages = {
   'api-key-invalid': ['请检查转写服务密钥', 'Check the transcription API key'],
   'rate-limited': ['服务繁忙，请稍后重试', 'ASR busy. Please try again'],
   failed: ['转写失败，请检查网络和 ASR 服务', 'Check the network and ASR service'],
+}
+
+const scopeKey = scope => JSON.stringify([scope.backend ?? 'dsh', scope.sessionId ?? null])
+const levels = '▁▂▃▄▅▆▇█'
+const pad = n => String(n).padStart(2, '0')
+
+function status(run, zh) {
+  if (!run) return { text: '' }
+  if (run.phase === 'full') return { text: zh ? '录音已满，点「语音」转写' : 'Full · Tap Voice to send', tone: 'warn' }
+  if (run.phase === 'transcribing') return { text: zh ? '正在转写…' : 'Transcribing…', tone: 'info' }
+  if (run.phase === 'ready') return { text: zh ? '转写完成，点「语音」填入' : 'Ready · Tap Voice', tone: 'good' }
+  const seconds = Math.floor((performance.now() - run.started) / 1000)
+  const time = pad(Math.floor(seconds / 60)) + ':' + pad(seconds % 60)
+  const label = zh ? '录音中' : 'REC'
+  return { text: label + ' ' + time + '  ' + run.bars.split('').join(' '), icon: 'mic', tone: 'info' }
 }
 
 // The Host accepts four insert effects per tap, each up to 2,000 code points.
@@ -38,6 +52,13 @@ export function createDictation({
   let current
   let disposed = false
   let failure
+  const listeners = new Set()
+  function update(key) {
+    for (const listener of listeners) {
+      if (listener.key !== key) continue
+      try { listener.send() } catch { listeners.delete(listener) }
+    }
+  }
   const reason = error => Object.hasOwn(messages, error?.code) ? error.code : 'failed'
 
   function clear(run, error) {
@@ -47,6 +68,7 @@ export function createDictation({
     run.audio?.fill(0)
     run.audio = run.text = run.finish = undefined
     if (error) failure = { scope: run.scope, client: run.client, error }
+    update(run.scope)
   }
 
   function start(key, client, event, toast) {
@@ -57,7 +79,7 @@ export function createDictation({
     if (signal.aborted) return []
     const run = {
       scope: key, client, config, cancel, signal,
-      phase: 'recording',
+      phase: 'recording', bars: levels[0].repeat(7), sum: 0, samples: 0,
     }
     current = run
     signal.addEventListener('abort', () => clear(run), { once: true })
@@ -67,13 +89,27 @@ export function createDictation({
           // Stop the device at the memory ceiling. Still wait for Stop before upload.
           run.audio = run.finish()
           run.phase = 'full'
+        } else {
+          // Average the recorder's peak envelope over each 250 ms interval.
+          // A single loud consonant shouldn't pin the entire meter at maximum.
+          run.sum += frame.peak || 0
+          run.samples++
+          const now = performance.now()
+          if (now - run.lastFrame < 250) return
+          run.lastFrame = now
+          const level = Math.min(7, Math.round(Math.sqrt(run.sum / run.samples / 28000) * 7))
+          run.bars = run.bars.slice(1) + levels[level]
+          run.sum = run.samples = 0
         }
+        update(key)
       }, error => clear(run, reason(error)))
     } catch (error) {
       clear(run)
       return toast(reason(error))
     }
-    return toast('recording')
+    run.started = run.lastFrame = performance.now()
+    update(key)
+    return []
   }
 
   function insert(run, toast) {
@@ -81,6 +117,7 @@ export function createDictation({
     if (run.offset === run.text.length) clear(run)
     else {
       run.phase = 'ready'
+      update(run.scope)
       batch.push(toast('more'))
     }
     return batch
@@ -112,6 +149,7 @@ export function createDictation({
     }
     run.finish = undefined
     run.phase = 'transcribing'
+    update(run.scope)
     const abort = () => clear(run)
     event.signal?.addEventListener('abort', abort, { once: true })
     return {
@@ -137,6 +175,7 @@ export function createDictation({
               if (current !== run) return
               if (error) return clear(run, error)
               run.phase = 'ready'
+              update(run.scope)
             })
             return toast('waiting')
           }
@@ -158,7 +197,7 @@ export function createDictation({
     if (disposed || event.signal?.aborted) return []
     const zh = /^zh/i.test(event.locale ?? '')
     const toast = key => ({ type: 'toast', text: messages[key][zh ? 0 : 1] })
-    const key = JSON.stringify([scope.backend ?? 'dsh', scope.sessionId ?? null])
+    const key = scopeKey(scope)
     const run = current
     if (run && run.scope !== key) return toast('busy')
     let client
@@ -177,9 +216,18 @@ export function createDictation({
 
   return {
     invoke,
+    subscribe(scope, emit, caps) {
+      const key = scopeKey(scope)
+      const zh = /^zh/i.test(caps?.locale ?? '')
+      const listener = { key, send: () => emit(status(current?.scope === key ? current : null, zh)) }
+      listener.send()
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
     dispose() {
       disposed = true
       if (current) clear(current)
+      listeners.clear()
       failure = undefined
     },
   }

@@ -68,18 +68,38 @@ test('one capsule without a dock, no chat permissions or recording on load', () 
 })
 
 test('one tap immediately records, the same button stops and inserts once', async t => {
-  const { toggle, seen } = setup(t)
-  const status = toggle()
-  assert.equal(status.type, 'toast')
-  assert.match(status.text, /录音中/)
-  assert.doesNotMatch(status.text, /F8|倒计时|秒|[0-9]+:|确认/)
+  const { toggle, seen, action } = setup(t)
+  const frames = []
+  t.after(action.subscribe(scope, frame => frames.push(frame), event))
+  assert.deepEqual(toggle(), [])
+  assert.equal(frames.at(-1).text, '录音中 00:00  ▁ ▁ ▁ ▁ ▁ ▁ ▁')
   assert.equal(seen.opens, 1)
   assert.equal(seen.posts, 0)
   const done = toggle()
   assert.equal(seen.closes, 1)
+  assert.match(frames.at(-1).text, /正在转写/)
   assert.equal(done.pending.timeoutMs, 60000)
   assert.deepEqual(await done.result(new AbortController().signal), [{ type: 'insert', text: '你好，DSH Go。' }])
   assert.equal(seen.posts, 1)
+  assert.deepEqual(frames.at(-1), { text: '' })
+})
+
+test('live meter shows peaks and elapsed time only in the recording chat', async t => {
+  let peak = 30000
+  const { toggle, action, client } = setup(t, { device: { poll: () => ({ peak }) } })
+  const frames = [], other = []
+  t.after(action.subscribe(scope, frame => frames.push(frame.text), event))
+  t.after(action.subscribe({ ...scope, sessionId: 'other' }, frame => other.push(frame.text), event))
+  toggle()
+  await delay(350)
+  assert.match(frames.at(-1), /█$/)
+  peak = 0
+  await delay(850)
+  assert.match(frames.at(-1), /^录音中 00:0[1-9]  .*▁$/)
+  assert.ok(frames.every(line => line.length <= 24))
+  assert.deepEqual(other, [''])
+  client.abort()
+  assert.equal(frames.at(-1), '')
 })
 
 test('the capsule toggles the same take and a 65-second WAV stays intact', async t => {
@@ -94,7 +114,7 @@ test('the capsule toggles the same take and a 65-second WAV stays intact', async
       return { text: 'done' }
     },
   })
-  assert.equal(toggle().type, 'toast')
+  assert.deepEqual(toggle(), [])
   assert.equal(seen.closes, 0)
   const reply = toggle()
   assert.equal(seen.closes, 1)
